@@ -1401,6 +1401,19 @@ int SerialPortActionsDirect::set_j2534_can_timings()
     return STATUS_SUCCESS;
 }
 
+bool SerialPortActionsDirect::reapply_iso15765_filters()
+{
+    // Re-arm the ISO-TP flow-control filter for the current source/destination
+    // addresses. The filter is otherwise only installed once at channel open, so a
+    // protocol that switches CAN targets mid-session (e.g. RH850 DI: OBD 0x7E8 ->
+    // gateway 0x76B -> engine 0x7AA) would have replies from the new target silently
+    // dropped by the J2534 adapter. set_j2534_can_filters() clears existing filters
+    // first, so this is safe to call repeatedly.
+    if (is_iso15765_connection && J2534_init_ok && is_serial_port_open())
+        return (set_j2534_can_filters() == STATUS_SUCCESS);
+    return true;
+}
+
 int SerialPortActionsDirect::set_j2534_can_filters()
 {
     // now setup the filter(s)

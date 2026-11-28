@@ -846,7 +846,14 @@ bool SerialPortActions::set_iso15765_destination_address(uint32_t value)
 {
     bool r = true;
     if (isDirectConnection())
+    {
+        bool changed = (serial_direct->iso15765_destination_address != value);
         serial_direct->iso15765_destination_address = value;
+        // When the ISO-TP target changes mid-session, re-arm the flow-control filter
+        // so replies from the new CAN address are received (see reapply_iso15765_filters).
+        if (changed)
+            serial_direct->reapply_iso15765_filters();
+    }
     else
         r = qtrohelper::slot_sync(serial_remote->set_iso15765_destination_address(value));
     return r;
