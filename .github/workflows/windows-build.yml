@@ -19,6 +19,10 @@ on:
 jobs:
   build:
     runs-on: windows-latest
+    # Comparison-only x86_64/Qt6 build (we ship build32). MSYS2 periodically
+    # renames/drops Qt6 pacboy packages, which breaks setup here through no
+    # fault of the code - keep it from failing the whole run.
+    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
