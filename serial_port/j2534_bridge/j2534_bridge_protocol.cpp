@@ -168,7 +168,7 @@ bool ReadFrameExactTimed(HANDLE pipe, Function expected, void *payload, std::uin
             struct PendingRead {
                 HANDLE pipe;
                 OVERLAPPED &operation;
-                bool active = false;
+                bool active;
                 ~PendingRead() {
                     if (active) {
                         CancelIoEx(pipe, &operation);
@@ -176,7 +176,7 @@ bool ReadFrameExactTimed(HANDLE pipe, Function expected, void *payload, std::uin
                         GetOverlappedResult(pipe, &operation, &ignored, TRUE);
                     }
                 }
-            } pending{pipe, operation};
+            } pending{pipe, operation, false};
             DWORD got = 0;
             if (!ReadFile(pipe, bytes + done, count - done, &got, &operation)) {
                 if (GetLastError() != ERROR_IO_PENDING)
