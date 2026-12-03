@@ -208,24 +208,66 @@ int FlashEcuSubaruHitachiRH850Can::identify()
 int FlashEcuSubaruHitachiRH850Can::gateway_disarm()
 {
     emit LOG_I("Disarming central gateway (0x763)...", true, true);
-    // Extended session
-    QByteArray s; s.append((uint8_t)0x10); s.append((uint8_t)0x03);
-    if (!expect(uds_request(CAN_GATEWAY_TX, CAN_GATEWAY_RX, s, serial_read_timeout), QByteArray::fromHex("5003"), "Gateway session control"))
-        return STATUS_ERROR;
 
     // Gateway (L7) key isn't recovered from our own ROM dumps - we have three
     // candidate keys pulled from Atlas's CGW_12265 profile and don't yet know
-    // which version our gateway runs. Try each in turn; the seed changes
-    // every attempt so a wrong key just costs one more seed/answer round trip.
+    // which version this gateway runs. Which one(s) to try is selected by the
+    // flash-method suffix so the config can offer separate test protocols:
+    //   ..._gw_v3 / ..._gw_v2 / ..._gw_v4 -> that one key only
+    //   (no suffix)                       -> universal: all three (v3, v2, v4)
+    // Keys are ordered v3, v2, v4 (index 0/1/2 - see header); v3 is the proven
+    // platform key. Each attempt is preceded by an ECUReset of the gateway so
+    // every candidate is tried against a freshly-reset gateway - this clears a
+    // RAM-held SecurityAccess lockout (ISO 14229 resets the failed-attempt
+    // counter / delay timer on a power-on reset). A lockout that survives the
+    // reset is in NVM and needs a physical battery disconnect.
+    int gw_keys[3]; int gw_n;
+    if      (flash_method.endsWith("_gw_v3")) { gw_keys[0] = 0; gw_n = 1; }
+    else if (flash_method.endsWith("_gw_v2")) { gw_keys[0] = 1; gw_n = 1; }
+    else if (flash_method.endsWith("_gw_v4")) { gw_keys[0] = 2; gw_n = 1; }
+    else { gw_keys[0] = 0; gw_keys[1] = 1; gw_keys[2] = 2; gw_n = 3; }
+    static const char *gw_name[3] = { "v3", "v2", "v4" };
+
     bool secured = false;
-    for (int i = 0; i < GATEWAY_KEY_CANDIDATES && !secured; i++) {
-        if (engine_security(SEC_GATEWAY, aes_gateway_keys[i]) == STATUS_SUCCESS) {
-            emit LOG_I(QString("Gateway security accepted candidate key #%1").arg(i + 1), true, true);
+    for (int k = 0; k < gw_n && !secured; k++) {
+        int idx = gw_keys[k];
+
+        // Reset the gateway to clear a RAM-held SecurityAccess lockout. The
+        // gateway may reboot without answering, so this is best-effort - don't
+        // route it through expect() (which would log the missing reply as an
+        // error); just note it and give it time to come back either way.
+        QByteArray rrep = uds_request(CAN_GATEWAY_TX, CAN_GATEWAY_RX, QByteArray::fromHex("1101"), serial_read_timeout);
+        if (rrep.startsWith(QByteArray::fromHex("5101")))
+            emit LOG_I("Gateway hard-reset accepted - waiting for reboot...", true, true);
+        else
+            emit LOG_I("Gateway hard-reset sent (no ack - assuming silent reboot) - waiting...", true, true);
+        delay(1500);
+
+        // Extended session (the reset drops us back to the default session).
+        QByteArray srep = uds_request(CAN_GATEWAY_TX, CAN_GATEWAY_RX, QByteArray::fromHex("1003"), serial_read_timeout);
+        if (!srep.startsWith(QByteArray::fromHex("5003"))) {
+            emit LOG_W("Gateway session control failed (" + describe(srep) + ") - skipping this attempt", true, true);
+            continue;
+        }
+
+        emit LOG_I(QString("Trying gateway key %1...").arg(gw_name[idx]), true, true);
+        if (engine_security(SEC_GATEWAY, aes_gateway_keys[idx]) == STATUS_SUCCESS) {
+            emit LOG_I(QString("Gateway security accepted key %1").arg(gw_name[idx]), true, true);
             secured = true;
+            break;
+        }
+        if (last_security_nrc == 0x36 || last_security_nrc == 0x37) {
+            emit LOG_W(QString("Gateway key %1: still locked (NRC 0x%2) despite reset - "
+                               "lockout is likely in NVM; a physical battery disconnect is "
+                               "needed to clear it.")
+                           .arg(gw_name[idx]).arg(last_security_nrc, 2, 16, QChar('0')), true, true);
+        } else {
+            emit LOG_W(QString("Gateway key %1 rejected (NRC 0x%2)")
+                           .arg(gw_name[idx]).arg(last_security_nrc, 2, 16, QChar('0')), true, true);
         }
     }
     if (!secured) {
-        emit LOG_E("Gateway security failed against all candidate keys.", true, true);
+        emit LOG_E("Gateway security failed (no candidate key accepted).", true, true);
         return STATUS_ERROR;
     }
 
@@ -256,12 +298,17 @@ int FlashEcuSubaruHitachiRH850Can::engine_security(uint8_t seed_level, const uin
         if (!expect(uds_request(tx, rx, s, serial_read_timeout), QByteArray::fromHex("5003"), "Engine session control"))
             return STATUS_ERROR;
     }
+    // A negative UDS response is 7F <sid> <nrc>; capture the NRC so gateway_disarm()
+    // can tell a wrong key (0x35) from a gateway lockout (0x36/0x37).
+    last_security_nrc = 0;
     // request seed: 67 level seed16
     QByteArray sreq; sreq.append((uint8_t)0x27); sreq.append(seed_level);
     QByteArray srep = uds_request(tx, rx, sreq, serial_read_timeout);
     QByteArray seed_echo; seed_echo.append((uint8_t)0x67); seed_echo.append(seed_level);
-    if (!expect(srep, seed_echo, "Seed request (level " + QString::number(seed_level) + ")"))
+    if (!expect(srep, seed_echo, "Seed request (level " + QString::number(seed_level) + ")")) {
+        if (srep.length() >= 3 && (uint8_t)srep.at(0) == 0x7F) last_security_nrc = (uint8_t)srep.at(2);
         return STATUS_ERROR;
+    }
     if (srep.length() != 2 + 16) {
         emit LOG_E("Seed request (level " + QString::number(seed_level) + "): the seed is " + QString::number(srep.length() - 2) + " bytes, expected 16", true, true);
         return STATUS_ERROR;
@@ -271,8 +318,11 @@ int FlashEcuSubaruHitachiRH850Can::engine_security(uint8_t seed_level, const uin
     // send key: 67 level+1
     QByteArray kreq; kreq.append((uint8_t)0x27); kreq.append((uint8_t)(seed_level + 1)); kreq.append(answer);
     QByteArray key_echo; key_echo.append((uint8_t)0x67); key_echo.append((uint8_t)(seed_level + 1));
-    if (!expect(uds_request(tx, rx, kreq, serial_read_timeout), key_echo, "Key (level " + QString::number(seed_level + 1) + ") rejected - wrong AES key?"))
+    QByteArray krep = uds_request(tx, rx, kreq, serial_read_timeout);
+    if (!expect(krep, key_echo, "Key (level " + QString::number(seed_level + 1) + ") rejected - wrong AES key?")) {
+        if (krep.length() >= 3 && (uint8_t)krep.at(0) == 0x7F) last_security_nrc = (uint8_t)krep.at(2);
         return STATUS_ERROR;
+    }
     emit LOG_I("Security level " + QString::number(seed_level) + " granted.", true, true);
     return STATUS_SUCCESS;
 }

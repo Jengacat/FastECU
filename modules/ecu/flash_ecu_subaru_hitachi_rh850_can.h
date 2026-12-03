@@ -104,9 +104,13 @@ private:
                                    0xED,0xF3,0xD4,0x3B,0xD1,0xD8,0xFF,0xC9}; // engine flash (L1)
 
     static const int GATEWAY_KEY_CANDIDATES = 3;
+    // v3 is tried first: AES-128(known seed, v3) reproduces the 2024 WRX gateway's
+    // expected answer exactly (verified offline), so v3 is the proven platform
+    // gateway key and the most likely match for any 2022+ car. Order matters when
+    // the gateway allows only one key attempt before re-locking; index 0/1/2 = v3/v2/v4.
     uint8_t aes_gateway_keys[GATEWAY_KEY_CANDIDATES][16] = {
+        {0x76,0x92,0xE7,0x93,0x2F,0x23,0xA9,0x01,0x56,0x8D,0xDF,0xA5,0xFF,0x58,0x06,0x25}, // CGW_12265 v3 (proven on WRX)
         {0x1B,0xF6,0x34,0x4A,0xA6,0x25,0x6C,0x70,0xE4,0x5D,0x87,0x54,0xCD,0x65,0x3F,0xB2}, // CGW_12265 v2
-        {0x76,0x92,0xE7,0x93,0x2F,0x23,0xA9,0x01,0x56,0x8D,0xDF,0xA5,0xFF,0x58,0x06,0x25}, // CGW_12265 v3
         {0x1B,0x8E,0x5C,0xE1,0xCA,0x38,0xAE,0xB6,0xB4,0xAC,0x07,0xC6,0x2F,0xC8,0xD7,0x69}, // CGW_12265 v4
     };
 
@@ -140,6 +144,10 @@ private:
     int  identify();
     int  gateway_disarm();
     int  engine_security(uint8_t seed_level, const uint8_t *aes_key);
+    // NRC from the most recent SecurityAccess negative response (0 if none/positive).
+    // Lets gateway_disarm() tell a wrong key (0x35) from a gateway lockout
+    // (0x36 exceededNumberOfAttempts / 0x37 requiredTimeDelayNotExpired).
+    uint8_t last_security_nrc = 0;
     int  read_mem(uint32_t start_addr, uint32_t length);
     int  write_mem(bool test_write);
     int  erase_mem(uint32_t start_addr, uint32_t length);

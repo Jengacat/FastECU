@@ -10,7 +10,7 @@ name: Windows build
 
 on:
   push:
-    branches: [ rh850-iso15765-filter-rearm ]
+    branches: [ rh850-gateway-recovery ]
   # Publishing a release (Releases > Draft a new release) builds that tag and attaches both zips to it.
   release:
     types: [ published ]
